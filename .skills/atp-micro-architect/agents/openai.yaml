@@ -1,0 +1,4 @@
+interface:
+  display_name: "ATP Micro Architect"
+  short_description: "Generate fresh-context ATP micro-plans."
+  default_prompt: "Turn this work item into an ATP plan with very small, independently verifiable micro-nodes."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "ATP Sol Orchestrator"
+  short_description: "Judge simple ATP nodes with Sol and Luna"
+  default_prompt: "Use $atp-sol-orchestrator to execute this ATP with Sol judging every fresh-context Luna node end to end, without shortcuts or per-node overengineering."

@@ -9,14 +9,14 @@ import os
 import sys
 import tempfile
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-LEASE_SECONDS = int(os.environ.get("ATP_LEASE_SECONDS", "600"))
 ALLOWED_STATUSES = {"LOCKED", "READY", "CLAIMED", "COMPLETED", "FAILED"}
 ALLOWED_REASONING_EFFORT = {"minimal", "low", "medium", "high", "xhigh"}
 ALLOWED_FUTURE_STATE = {"CLOSED", "SUPERSEDED"}
+ALLOWED_PROJECT_STATUSES = {"DRAFT", "ACTIVE", "PAUSED", "ARCHIVED"}
 
 
 def utc_now() -> datetime:
@@ -25,15 +25,6 @@ def utc_now() -> datetime:
 
 def isoformat(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
-
-
-def parse_iso(timestamp: Optional[str]) -> Optional[datetime]:
-    if not timestamp:
-        return None
-    try:
-        return datetime.fromisoformat(timestamp)
-    except ValueError:
-        return None
 
 
 def resolve_paths(plan_path: Optional[str]) -> Tuple[Path, Path]:
@@ -100,6 +91,10 @@ def validate_graph(graph: object) -> None:
     meta = graph.get("meta", {})
     if meta is not None and not isinstance(meta, dict):
         raise ValueError("meta must be an object when present.")
+    if isinstance(meta, dict) and "project_status" in meta:
+        project_status = meta["project_status"]
+        if project_status not in ALLOWED_PROJECT_STATUSES:
+            raise ValueError(f"meta.project_status has invalid value {project_status}.")
     nodes = graph.get("nodes")
     if not isinstance(nodes, dict):
         raise ValueError("nodes must be an object keyed by node ID.")
@@ -221,25 +216,8 @@ def refresh_ready_nodes(graph: Dict) -> List[str]:
 
 def clear_worker(node: Dict) -> None:
     node.pop("worker_id", None)
-    node["lease_expires_at"] = None
-
-
-def release_zombie_claims(graph: Dict, now: datetime) -> List[str]:
-    revived: List[str] = []
-    for node_id, node in graph["nodes"].items():
-        if node.get("type") == "SCOPE":
-            continue
-        if node["status"] != "CLAIMED":
-            continue
-        deadline = parse_iso(node.get("lease_expires_at"))
-        started_at = parse_iso(node.get("started_at"))
-        if deadline is None and started_at is not None:
-            deadline = started_at + timedelta(seconds=LEASE_SECONDS)
-        if deadline is not None and now > deadline:
-            node["status"] = "READY"
-            clear_worker(node)
-            revived.append(node_id)
-    return revived
+    node.pop("lease_expires_at", None)
+    node.pop("lease_renewed_at", None)
 
 
 def maybe_complete_scopes(graph: Dict, now: datetime) -> List[str]:
@@ -257,10 +235,6 @@ def maybe_complete_scopes(graph: Dict, now: datetime) -> List[str]:
             clear_worker(node)
             closed.append(node_id)
     return closed
-
-
-def extend_lease(node: Dict, now: datetime) -> None:
-    node["lease_expires_at"] = isoformat(now + timedelta(seconds=LEASE_SECONDS))
 
 
 def format_dependency_context(nodes: Dict[str, Dict], node: Dict) -> str:
@@ -283,8 +257,10 @@ def format_assignment(node_id: str, node: Dict, nodes: Dict[str, Dict]) -> str:
         f"INSTRUCTION:\n{node['instruction']}\n"
         f"{static_block}"
         f"CONTEXT FROM DEPENDENCIES:\n{format_dependency_context(nodes, node)}\n"
-        "INSTRUCTION: If this requires more than one file or touches multiple systems, "
-        "run 'atp-decompose-task' to break it down."
+        "INSTRUCTION: Execute this node's full declared contract. Do not decompose it "
+        "merely because it is difficult or touches multiple files or systems. If the "
+        "node is contradictory or contains genuinely independent outcomes, report the "
+        "plan defect before editing and decompose only with explicit orchestrator authority."
     )
 
 
@@ -294,10 +270,19 @@ def project_active(graph: Dict) -> bool:
 
 def claim_ready_nodes(graph: Dict, agent_id: str, now: datetime) -> Tuple[Optional[str], str]:
     nodes = graph["nodes"]
-    for node_id, node in nodes.items():
-        if node.get("worker_id") == agent_id and node["status"] == "CLAIMED":
-            extend_lease(node, now)
-            return node_id, format_assignment(node_id, node, nodes)
+    existing_claims = [
+        (node_id, node)
+        for node_id, node in nodes.items()
+        if node["status"] == "CLAIMED" and node.get("worker_id") == agent_id
+    ]
+    if len(existing_claims) > 1:
+        claimed = ", ".join(node_id for node_id, _node in existing_claims)
+        raise ValueError(f"Agent {agent_id} owns multiple claims: {claimed}.")
+    if existing_claims:
+        node_id, node = existing_claims[0]
+        node.pop("lease_expires_at", None)
+        node.pop("lease_renewed_at", None)
+        return node_id, format_assignment(node_id, node, nodes)
 
     ready_nodes = [
         (node_id, node)
@@ -312,7 +297,8 @@ def claim_ready_nodes(graph: Dict, agent_id: str, now: datetime) -> Tuple[Option
     node["status"] = "CLAIMED"
     node["worker_id"] = agent_id
     node["started_at"] = isoformat(now)
-    extend_lease(node, now)
+    node.pop("lease_expires_at", None)
+    node.pop("lease_renewed_at", None)
     return node_id, format_assignment(node_id, node, nodes)
 
 
@@ -659,7 +645,6 @@ def cmd_claim_task(args: argparse.Namespace) -> str:
         if not project_active(graph):
             status = graph.get("meta", {}).get("project_status")
             return f"Project is not ACTIVE (status={status}). Resume the project before claiming work."
-        revived = release_zombie_claims(graph, now)
         unblocked = refresh_ready_nodes(graph)
         closed_scopes = maybe_complete_scopes(graph, now)
         scope_unblocked = refresh_ready_nodes(graph)
@@ -668,8 +653,6 @@ def cmd_claim_task(args: argparse.Namespace) -> str:
     if node_id:
         return message
     extra = []
-    if revived:
-        extra.append(f"Recovered stale tasks: {', '.join(revived)}.")
     if unblocked:
         extra.append(f"Newly READY: {', '.join(unblocked)}.")
     if closed_scopes:
@@ -680,11 +663,63 @@ def cmd_claim_task(args: argparse.Namespace) -> str:
     return message + suffix
 
 
+def cmd_release_claim(args: argparse.Namespace) -> str:
+    now = utc_now()
+    reason = args.reason.strip()
+    ensure_string(reason, "reason")
+    with locked_graph(args.plan_path) as (graph, _plan_file):
+        nodes = graph["nodes"]
+        if args.node_id not in nodes:
+            raise ValueError(f"Node {args.node_id} does not exist.")
+        node = nodes[args.node_id]
+        if node["status"] != "CLAIMED":
+            raise ValueError(
+                f"Node {args.node_id} is not CLAIMED; current status={node['status']}."
+            )
+        owner = node.get("worker_id")
+        if owner != args.agent_id:
+            raise ValueError(
+                f"Node {args.node_id} is owned by {owner or 'no agent'}, not {args.agent_id}."
+            )
+        node["status"] = "READY"
+        node["released_at"] = isoformat(now)
+        node["released_by"] = args.agent_id
+        node["release_reason"] = reason
+        clear_worker(node)
+    return f"Claim released: {args.node_id} is READY."
+
+
+def cmd_activate_project(args: argparse.Namespace) -> str:
+    now = utc_now()
+    reason = args.reason.strip()
+    ensure_string(reason, "reason")
+    ensure_string(args.actor_id, "actor_id")
+    with locked_graph(args.plan_path) as (graph, _plan_file):
+        meta = graph.setdefault("meta", {})
+        current_status = meta.get("project_status")
+        if current_status == "ACTIVE":
+            return "Project is already ACTIVE."
+        if current_status not in {"DRAFT", "PAUSED"}:
+            raise ValueError(
+                "Only DRAFT or PAUSED projects can be activated; "
+                f"current status={current_status}."
+            )
+        meta["project_status"] = "ACTIVE"
+        meta["activated_at"] = isoformat(now)
+        meta["activated_by"] = args.actor_id
+        meta["activation_reason"] = reason
+
+    return f"Project activated: {current_status} -> ACTIVE by {args.actor_id}."
+
+
 def cmd_complete_task(args: argparse.Namespace) -> str:
     now = utc_now()
     report = read_text_arg(args.report, args.report_file)
+    ensure_string(report, "report")
     new_status = normalize_completion_status(args.status)
     artifacts = args.artifact or []
+    if args.judge_id is not None:
+        ensure_string(args.judge_id, "judge_id")
     with locked_graph(args.plan_path) as (graph, _plan_file):
         nodes = graph["nodes"]
         if args.node_id not in nodes:
@@ -692,15 +727,19 @@ def cmd_complete_task(args: argparse.Namespace) -> str:
         node = nodes[args.node_id]
         if node.get("type") == "SCOPE":
             raise ValueError("Scope nodes close automatically once their children are done.")
-        if node["status"] not in {"CLAIMED", "READY"}:
+        if node["status"] != "CLAIMED":
             raise ValueError(
-                f"Node {args.node_id} is not in progress; current status={node['status']}."
+                f"Node {args.node_id} must be CLAIMED before completion; "
+                f"current status={node['status']}."
             )
 
         node["status"] = new_status
         node["report"] = report
         node["artifacts"] = artifacts
         node["completed_at"] = isoformat(now)
+        if args.judge_id is not None:
+            node["judged_by"] = args.judge_id
+            node["judged_at"] = isoformat(now)
         clear_worker(node)
 
         if new_status == "FAILED":
@@ -798,6 +837,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Local ATP librarian CLI without MCP.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    activate = subparsers.add_parser(
+        "atp-activate-project",
+        aliases=["activate-project"],
+        help="Activate a DRAFT or PAUSED ATP project before claiming work.",
+    )
+    activate.add_argument("--plan-path", default=None)
+    activate.add_argument("--actor-id", required=True)
+    activate.add_argument("--reason", required=True)
+    activate.set_defaults(handler=cmd_activate_project)
+
     claim = subparsers.add_parser(
         "atp-claim-task", aliases=["claim-task"], help="Claim the next READY ATP node."
     )
@@ -805,12 +854,24 @@ def build_parser() -> argparse.ArgumentParser:
     claim.add_argument("--agent-id", required=True)
     claim.set_defaults(handler=cmd_claim_task)
 
+    release = subparsers.add_parser(
+        "atp-release-claim",
+        aliases=["release-claim"],
+        help="Release one stopped runner's ATP claim back to READY.",
+    )
+    release.add_argument("--plan-path", default=None)
+    release.add_argument("--node-id", required=True)
+    release.add_argument("--agent-id", required=True)
+    release.add_argument("--reason", required=True)
+    release.set_defaults(handler=cmd_release_claim)
+
     complete = subparsers.add_parser(
         "atp-complete-task", aliases=["complete-task"], help="Complete or fail an ATP node."
     )
     complete.add_argument("--plan-path", default=None)
     complete.add_argument("--node-id", required=True)
     complete.add_argument("--status", default="DONE")
+    complete.add_argument("--judge-id")
     report_group = complete.add_mutually_exclusive_group(required=True)
     report_group.add_argument("--report")
     report_group.add_argument("--report-file")

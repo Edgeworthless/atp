@@ -3,7 +3,7 @@ Agent Task Protocol (ATP)
 
 **A Schema-First Standard for Autonomous AI Planning & Execution.**
 
-ATP is a protocol that decouples **Planning** (The Architect) from **Execution** (The Agent). Instead of rigid chains or chaotic swarms, ATP uses a strictly typed **Directed Acyclic Graph (DAG)** stored in a single `.atp.json` file. This repo ships the schema, prompt templates, and a repo-local skill bundle for file-based ATP operations; it does not bundle an official orchestrator or agent.
+ATP is a protocol that decouples **Planning** (The Architect) from **Execution** (The Agent). Instead of rigid chains or chaotic swarms, ATP uses a strictly typed **Directed Acyclic Graph (DAG)** stored in a single `.atp.json` file. This repo ships the schema, prompt templates, and repo-local skills for ATP planning, file-based graph operations, and Sol/Luna orchestration; it does not bundle a hosted runner or agent runtime.
 
 ATP v1.4 adds an adaptive judge model for bounded future replanning. Workers still execute one claimed node at a time, but a post-node judge may reshape only future work through MCP-owned patch operations when claimed-node count is zero.
 
@@ -84,7 +84,10 @@ This keeps ATP mutable under discovery without dragging raw prior conversation i
 ├── README.md
 ├── .skills/
 │   ├── README.md                  # Repo-local skill index for ATP-aware agents
-│   └── atp-local-librarian/       # Local no-MCP ATP librarian skill + CLI
+│   ├── atp-architect/              # Normal-granularity ATP planning skill
+│   ├── atp-micro-architect/        # Fresh-context ATP micro-planning skill
+│   ├── atp-local-librarian/        # Local no-MCP ATP librarian skill + CLI
+│   └── atp-sol-orchestrator/       # Sol judge + Luna runner orchestration skill
 ├── atp_schema.json                  # Strict JSON schema definition (v1.3 plan format; v1.4 is behavior/tooling additive)
 ├── examples/                        # Ready-to-use ATP graph samples
 │   ├── non_technical_bike_share/    # Neighborhood bike share scenario
@@ -113,13 +116,22 @@ Save the output as `plan.atp.json`.
 
 ### 2\. Bring Your Agent
 
-Load that plan into your ATP-compatible agent/orchestrator. When a node is too abstract, use the Decomposer prompt to explode it into atomic tasks and update the graph. This repo does not include a reference executor.
+Load that plan into your ATP-compatible agent/orchestrator. When a node is too abstract, use the Decomposer prompt to explode it into atomic tasks and update the graph. This repo does not include a standalone reference executor; its bundled skills provide planning, local graph mutation, and Sol/Luna orchestration guidance.
 
 All agents—even across different LLMs or runtimes—must persist their changes back into the same `.atp.json` file; there is no alternate state store.
 
 For ATP v1.4 adaptive flows, the runner or orchestrator must treat raw conversation as audit/debug state only. Default cross-turn handoff should come from node reports, durable memory, and current graph state.
 
-### 2a. Use The Bundled Local Librarian Skill
+### 2a. Use The Bundled Skills
+
+The repo-local skill index is [`./.skills/README.md`](./.skills/README.md). It includes:
+
+- [`atp-architect`](./.skills/atp-architect/SKILL.md) for normal-granularity execution plans
+- [`atp-micro-architect`](./.skills/atp-micro-architect/SKILL.md) for independently verifiable fresh-context micro-nodes
+- [`atp-local-librarian`](./.skills/atp-local-librarian/SKILL.md) for locked local graph operations
+- [`atp-sol-orchestrator`](./.skills/atp-sol-orchestrator/SKILL.md) for Sol-owned scheduling, judgment, integration, and ATP delivery with fresh Luna runners
+
+### 2b. Use The Bundled Local Librarian CLI
 
 If you want a file-based replacement for the ATP MCP librarian, use [`atp-local-librarian`](./.skills/atp-local-librarian/SKILL.md). It bundles a dependency-free Python CLI that can:
 

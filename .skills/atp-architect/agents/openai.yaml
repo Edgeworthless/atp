@@ -1,0 +1,4 @@
+interface:
+  display_name: "ATP Architect"
+  short_description: "Generate normal-granularity ATP execution plans."
+  default_prompt: "Turn this work item into an ATP plan with small, commit-sized execution nodes."

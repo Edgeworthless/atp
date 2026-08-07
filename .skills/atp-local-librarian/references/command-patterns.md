@@ -2,21 +2,53 @@
 
 Use these patterns instead of editing the plan file directly.
 
+## Activate A Reviewed Plan
+
+Activation is a real graph mutation. Use it only after the user authorizes
+execution:
+
+```bash
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-activate-project \
+  --plan-path /abs/path/to/plan.atp.json \
+  --actor-id CODEX-SOL \
+  --reason "User authorized execution of the reviewed ATP plan."
+```
+
+The command accepts only `DRAFT -> ACTIVE` and `PAUSED -> ACTIVE`. Repeating it
+on an active project is idempotent; archived projects remain closed.
+
 ## Inspect And Claim
 
 ```bash
-python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_librarian.py atp-status-summary \
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-status-summary \
   --plan-path /abs/path/to/plan.atp.json
 
-python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_librarian.py atp-read-graph \
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-read-graph \
   --plan-path /abs/path/to/plan.atp.json \
   --view-mode local \
   --node-id T03
 
-python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_librarian.py atp-claim-task \
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-claim-task \
   --plan-path /abs/path/to/plan.atp.json \
   --agent-id CODEX
 ```
+
+## Release A Stopped Claim
+
+Claims do not expire or require heartbeats. If the runner stops before the node
+is completed or terminally failed, return the exact node to `READY`:
+
+```bash
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-release-claim \
+  --plan-path /abs/path/to/plan.atp.json \
+  --node-id T03 \
+  --agent-id CODEX \
+  --reason "Runner stopped before satisfying the node contract."
+```
+
+The node must still be `CLAIMED` by that exact agent. A different owner or
+status fails closed. Use completion with `DONE` or `FAILED` instead when the
+judge has a terminal disposition.
 
 ## Complete A Node
 
@@ -31,14 +63,19 @@ Risks: Full integration suite not re-run in this node.
 Recommended Next Step: Claim the downstream integration node.
 EOF
 
-python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_librarian.py atp-complete-task \
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-complete-task \
   --plan-path /abs/path/to/plan.atp.json \
   --node-id T03 \
   --status DONE \
+  --judge-id CODEX-SOL \
   --report-file /tmp/t03-report.txt \
   --artifact src/parser.ts \
   --artifact src/parser.test.ts
 ```
+
+Completion requires the node to be `CLAIMED` and the report to be non-empty.
+Use `--judge-id` whenever a separate orchestrator inspected and accepted the
+runner's work.
 
 ## Decompose A Node
 
@@ -63,7 +100,7 @@ Write the subgraph payload as JSON. The file must contain a JSON array of subtas
 Then apply it:
 
 ```bash
-python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_librarian.py atp-decompose-task \
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-decompose-task \
   --plan-path /abs/path/to/plan.atp.json \
   --parent-id T12 \
   --subtasks-file /tmp/t12-subtasks.json
@@ -102,7 +139,7 @@ Example patch:
 Apply it:
 
 ```bash
-python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_librarian.py atp-apply-future-patch \
+python3 /abs/path/to/skills/atp-local-librarian/scripts/atp_local_librarian.py atp-apply-future-patch \
   --plan-path /abs/path/to/plan.atp.json \
   --expected-graph-version 1234abcd5678ef90 \
   --patch-file /tmp/future-patch.json \
@@ -115,4 +152,3 @@ python3 /abs/path/to/atp-protocol/.skills/atp-local-librarian/scripts/atp_local_
 - `--report-file -`, `--subtasks-file -`, and `--patch-file -` read from stdin.
 - `atp-read-graph --view-mode full` prints JSON and injects `meta.graph_version` at runtime.
 - Closed future nodes are tracked through `future_state`; they are not claimable and do not count as READY work.
-- The canonical ATP schema for this repo lives at [`../../../atp_schema.json`](../../../atp_schema.json).
